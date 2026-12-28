@@ -36,7 +36,13 @@ The game does not check an INPUT's frame number against the frames it sent.
 3. The host checks the header and the hash, shows the frame, then sends SHOWN with its number.
 4. Closing the window sends BYE (or just closes). The game keeps its state and listens again; the next client gets the next frame number.
 
+5. The first FRAME on a connection may have any number; later ones go up by 1. A frame that was sent but not shown before a close is lost.
+6. No INPUT is sent before the first SHOWN of a connection. Held keys count as released when a connection ends. A gamepad that is there is
+   reported again after the first frame of each connection (kind 4, code 0, value 1).
+
 ## Errors
+
+A FRAME sent before the last one's SHOWN is an error. Either side may close a connection on which a message stops half way for some seconds.
 
 A header that breaks any rule above, a wrong hash, a wrong SHOWN number or a cut-off message closes the connection. Nothing from a bad message is shown or used.
 TCP may split messages anywhere, down to one byte at a time, so both sides collect bytes until a whole message is there.
