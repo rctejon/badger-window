@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use with_lists
+use Rattle.badger_window.crate.needs as needs
+
+-- The code matches: `==` on arrays says that they are the same list.
+pub link-impl-Link-push-returns-then-not-greeted-clause-hello {𝓁}
+    : needs.link-impl-Link-push-returns-then-not-greeted-clause-hello-goal {𝓁}
+link-impl-Link-push-returns-then-not-greeted-clause-hello known = grind with_lists

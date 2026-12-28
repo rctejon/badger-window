@@ -1,0 +1,160 @@
+//! Known bytes, which Python's `struct` and a separate FNV-1a made.
+
+use crate::*;
+
+const CODE: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+const HELLO_HEADER: [u8; 32] = [
+    66, 68, 71, 82, 1, 0, 1, 0, 16, 0, 0, 0, 0, 0, 0, 0, //
+    0, 0, 0, 0, 117, 23, 133, 119, 148, 220, 132, 124, 0, 0, 0, 0,
+];
+// Frame 258, of 2 by 1.
+const PIXELS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+const FRAME_HEADER: [u8; 32] = [
+    66, 68, 71, 82, 1, 0, 2, 0, 8, 0, 0, 0, 2, 1, 0, 0, //
+    2, 0, 1, 0, 237, 120, 138, 54, 139, 16, 181, 126, 0, 0, 0, 0,
+];
+// Axis 1 at -32768, with sequence 7, while frame 513 was on screen.
+const AXIS_BODY: [u8; 16] = [3, 0, 1, 0, 0, 128, 255, 255, 7, 0, 0, 0, 0, 0, 0, 0];
+const AXIS_HEADER: [u8; 32] = [
+    66, 68, 71, 82, 1, 0, 3, 0, 16, 0, 0, 0, 1, 2, 0, 0, //
+    0, 0, 0, 0, 82, 195, 224, 188, 171, 188, 211, 12, 0, 0, 0, 0,
+];
+// Key 4 went down, with sequence 0, while frame 0 was on screen.
+const KEY_BODY: [u8; 16] = [1, 0, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const KEY_HEADER: [u8; 32] = [
+    66, 68, 71, 82, 1, 0, 3, 0, 16, 0, 0, 0, 0, 0, 0, 0, //
+    0, 0, 0, 0, 113, 103, 0, 70, 82, 138, 159, 40, 0, 0, 0, 0,
+];
+const SHOWN_HEADER: [u8; 32] = [
+    66, 68, 71, 82, 1, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+    0, 0, 0, 0, 37, 35, 34, 132, 228, 156, 242, 203, 0, 0, 0, 0,
+];
+const BYE_HEADER: [u8; 32] = [
+    66, 68, 71, 82, 1, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+    0, 0, 0, 0, 37, 35, 34, 132, 228, 156, 242, 203, 0, 0, 0, 0,
+];
+
+fn push_all(link: &mut Link, bytes: &[u8]) -> Step {
+    let mut last = Step::More;
+    for byte in bytes {
+        assert!(matches!(last, Step::More));
+        last = link.push(*byte);
+    }
+    last
+}
+
+fn greeted() -> Link {
+    let mut link = Link::new(CODE);
+    assert!(matches!(push_all(&mut link, &HELLO_HEADER), Step::More));
+    assert!(matches!(push_all(&mut link, &CODE), Step::Hello));
+    link
+}
+
+/// `bytes` with one of them changed is refused.
+fn refused(bytes: [u8; 32], place: usize, value: u8) -> &'static str {
+    let mut bytes = bytes;
+    assert!(place < 32);
+    bytes[place] = value;
+    match decode_header(&bytes) {
+        Ok(_) => "",
+        Err(bad) => bad.name(),
+    }
+}
+
+#[test]
+fn hashes() {
+    assert!(fnv(b"") == 0xcbf2_9ce4_8422_2325);
+    assert!(fnv(b"a") == 0xaf63_dc4c_8601_ec8c);
+    assert!(fnv(b"foobar") == 0x8594_4171_f739_67e8);
+}
+
+#[test]
+fn a_frame_header_both_ways() {
+    let Ok(h) = decode_header(&FRAME_HEADER) else { panic!() };
+    assert!(h.kind == FRAME && h.length == 8 && h.frame == 258 && h.width == 2 && h.height == 1);
+    assert!(h.hash == fnv(&PIXELS) && matches(h, &PIXELS));
+    assert!(encode_header(h) == FRAME_HEADER);
+    assert!(bye() == BYE_HEADER);
+}
+
+#[test]
+fn an_input_both_ways() {
+    let Ok(it) = decode_input(&AXIS_BODY) else { panic!() };
+    assert!(it.kind == AXIS && it.code == 1 && it.value == -32768 && it.sequence == 7);
+    assert!(encode_input(it) == AXIS_BODY);
+    let Ok(h) = decode_header(&AXIS_HEADER) else { panic!() };
+    assert!(h.frame == 513 && matches(h, &AXIS_BODY));
+}
+
+#[test]
+fn each_rule_refuses() {
+    assert!(refused(FRAME_HEADER, 0, 67) == "magic");
+    assert!(refused(FRAME_HEADER, 4, 2) == "version");
+    assert!(refused(FRAME_HEADER, 6, 0) == "type");
+    assert!(refused(FRAME_HEADER, 6, 6) == "type");
+    assert!(refused(FRAME_HEADER, 8, 9) == "length");
+    assert!(refused(FRAME_HEADER, 16, 0) == "size");
+    assert!(refused(FRAME_HEADER, 17, 17) == "size");
+    assert!(refused(FRAME_HEADER, 31, 1) == "reserved");
+    assert!(refused(HELLO_HEADER, 8, 15) == "length");
+    assert!(refused(HELLO_HEADER, 12, 1) == "frame");
+    assert!(refused(HELLO_HEADER, 16, 1) == "size");
+    assert!(refused(BYE_HEADER, 20, 0) == "hash");
+    assert!(refused(FRAME_HEADER, 12, 9) == "");
+}
+
+#[test]
+fn a_whole_session() {
+    let mut link = greeted();
+    let Some(sent) = link.send(&[9; 8], 2, 1) else { panic!() };
+    assert!(sent[6] == 2 && sent[12] == 0);
+    assert!(link.is_waiting() && link.send(&[9; 8], 2, 1).is_none());
+    push_all(&mut link, &KEY_HEADER);
+    let Step::Input(it, frame) = push_all(&mut link, &KEY_BODY) else { panic!() };
+    assert!(it.kind == KEY && it.code == 4 && it.value == 1 && it.sequence == 0 && frame == 0);
+    assert!(matches!(push_all(&mut link, &SHOWN_HEADER), Step::Shown(0)));
+    assert!(!link.is_waiting() && !link.is_partial());
+    assert!(matches!(push_all(&mut link, &BYE_HEADER), Step::Bye));
+
+    // The next client gets the next frame.
+    link.restart();
+    assert!(!link.is_greeted() && link.send(&[9; 8], 2, 1).is_none());
+    push_all(&mut link, &HELLO_HEADER);
+    push_all(&mut link, &CODE);
+    let Some(sent) = link.send(&[9; 8], 2, 1) else { panic!() };
+    assert!(sent[12] == 1);
+}
+
+#[test]
+fn what_is_out_of_order() {
+    let mut link = Link::new(CODE);
+    assert!(matches!(push_all(&mut link, &SHOWN_HEADER), Step::Refused(Bad::Order)));
+    let mut link = Link::new(CODE);
+    push_all(&mut link, &HELLO_HEADER);
+    assert!(matches!(push_all(&mut link, &KEY_BODY), Step::Refused(Bad::Hash)));
+    // The hash is right, and the code isn't.
+    let mut link = Link::new([7; 16]);
+    push_all(&mut link, &HELLO_HEADER);
+    assert!(matches!(push_all(&mut link, &CODE), Step::Refused(Bad::Code)));
+
+    let mut link = greeted();
+    assert!(matches!(push_all(&mut link, &SHOWN_HEADER), Step::Refused(Bad::Order)));
+    let mut link = greeted();
+    assert!(matches!(push_all(&mut link, &FRAME_HEADER), Step::Refused(Bad::Order)));
+    let mut link = greeted();
+    assert!(matches!(push_all(&mut link, &HELLO_HEADER), Step::Refused(Bad::Order)));
+    // Its sequence is 7, and not 0.
+    let mut link = greeted();
+    push_all(&mut link, &AXIS_HEADER);
+    assert!(matches!(push_all(&mut link, &AXIS_BODY), Step::Refused(Bad::Order)));
+}
+
+#[test]
+fn codes() {
+    let Some(code) = parse_code(b"a0b1c2d3e4f5A6B7C8D9E0F1a9b8c7d6") else { panic!() };
+    assert!(
+        code == [160, 177, 194, 211, 228, 245, 166, 183, 200, 217, 224, 241, 169, 184, 199, 214]
+    );
+    assert!(parse_code(b"a0b1c2d3e4f5A6B7C8D9E0F1a9b8c7d").is_none());
+    assert!(parse_code(b"a0b1c2d3e4f5A6B7C8D9E0F1a9b8c7dg").is_none());
+}

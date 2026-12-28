@@ -1,0 +1,15 @@
+//! The game's side of the window protocol (PROTOCOL.md), with no input or output of its own.
+
+mod code;
+mod hash;
+mod header;
+mod link;
+mod payload;
+#[cfg(test)]
+mod tests;
+
+pub use code::parse_code;
+pub use hash::fnv;
+pub use header::*;
+pub use link::{Link, Step, bye};
+pub use payload::*;

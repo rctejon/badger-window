@@ -1,0 +1,61 @@
+-- The window protocol, version 1, as mathematics. PROTOCOL.md has it in words.
+
+from RattleIntegers.Integer use pos, ℤ
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Int use unsigned
+from native.List use drop, take
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- FNV-1a with 64 bits: from the offset basis, xor each byte in and multiply by the prime.
+abbrev pub fnv_step : ℕ → ℕ → ℕ
+fnv_step hash byte = bit_xor hash byte * (2 ^ 40 + 435) % 2 ^ 64
+
+abbrev pub fnv_start : ℕ
+fnv_start = 0xcbf2_9ce4_8422_2325
+
+abbrev pub fnv : List ℕ → ℕ
+fnv bytes = foldl fnv_step fnv_start bytes
+
+-- The 32 bytes of a header.
+abbrev pub layout : (kind length frame width height hash : ℕ) → List ℕ
+layout kind length frame width height hash =
+    66 ∷ 68 ∷ 71 ∷ 82 ∷ little_endian 2 1 ++ little_endian 2 kind ++ little_endian 4 length
+    ++ little_endian 4 frame ++ little_endian 2 width ++ little_endian 2 height
+    ++ little_endian 8 hash ++ little_endian 4 0
+
+-- Every rule that a header alone can break.
+pub record Obeys (kind length frame width height hash : ℕ) : Type 0 where
+  pub known : (1 ≤ kind) × (kind ≤ 5)
+  pub hello : kind ≡ 1 → (length ≡ 16) × (frame ≡ 0)
+  pub picture : kind ≡ 2
+      → (1 ≤ width) × (width ≤ 4096) × (1 ≤ height) × (height ≤ 4096) × (length ≡ width * height * 4)
+  pub no_picture : kind ≢ 2 → (width ≡ 0) × (height ≡ 0)
+  pub input : kind ≡ 3 → length ≡ 16
+  pub shown : kind ≡ 4 → length ≡ 0
+  pub bye : kind ≡ 5 → (length ≡ 0) × (frame ≡ 0)
+  pub nothing : length ≡ 0 → hash ≡ fnv_start
+  pub fits : (frame < 2 ^ 32) × (hash < 2 ^ 64)
+
+-- The fields that some 32 bytes hold, whatever the other bytes are.
+abbrev pub Reads : (bytes : List ℕ) (kind length frame width height hash : ℕ) → Type 0
+Reads bytes kind length frame width height hash =
+    (little_endian 2 kind ≡ take 2 (drop 6 bytes))
+    × (little_endian 4 length ≡ take 4 (drop 8 bytes))
+    × (little_endian 4 frame ≡ take 4 (drop 12 bytes))
+    × (little_endian 2 width ≡ take 2 (drop 16 bytes))
+    × (little_endian 2 height ≡ take 2 (drop 18 bytes))
+    × (little_endian 8 hash ≡ take 8 (drop 20 bytes))
+
+-- The 16 bytes of an INPUT.
+abbrev pub input_layout : (kind code : ℕ) (value : ℤ) (sequence : ℕ) → List ℕ
+input_layout kind code value sequence =
+    little_endian 2 kind ++ little_endian 2 code ++ little_endian 4 (unsigned 32 value)
+    ++ little_endian 4 sequence ++ little_endian 4 0
+
+-- An axis (3) has any value. A key (1), a button (2) and a gamepad (4) are there or not.
+pub record InputObeys (kind : ℕ) (value : ℤ) : Type 0 where
+  pub known : (1 ≤ kind) × (kind ≤ 4)
+  pub is_on_or_off : kind ≢ 3 → (value ≡ pos 0) ⊎ (value ≡ pos 1)

@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "badger_window",
+)
+
+rattle_test(
+    name = "badger_window_test",
+    size = "small",
+    crate = ":badger_window",
+)

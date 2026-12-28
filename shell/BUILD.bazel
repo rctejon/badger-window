@@ -1,0 +1,6 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "badger_window_shell",
+    deps = ["//badger_window", "@rattle//library/std"],
+)

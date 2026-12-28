@@ -1,0 +1,63 @@
+//! Sends a moving picture to a window, for tests with no renderer.
+//! Usage: badger_window_pattern PORT [FRAMES] < CODE. With no FRAMES, it goes on until it is stopped.
+
+#![dialect(Rust)]
+
+use badger_window_shell::{Event, Window, read_code};
+use std::env;
+use std::io::{self, ErrorKind};
+use std::time::Instant;
+
+const WIDTH: u16 = 640;
+const HEIGHT: u16 = 360;
+
+/// A gradient that slides, with a white bar that crosses it in 160 frames.
+fn draw(frame: u32, pixels: &mut [u8]) {
+    let width = WIDTH as u32;
+    let bar = (frame % 160) * 4;
+    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        let is_bar = bar <= x && x < bar + 8;
+        pixel[0] = if is_bar { 255 } else { (x.wrapping_add(frame) % 256) as u8 };
+        pixel[1] = if is_bar { 255 } else { (y.wrapping_add(frame) % 256) as u8 };
+        pixel[2] = if is_bar { 255 } else { 96 };
+        pixel[3] = 255;
+    }
+}
+
+fn number(text: Option<String>) -> io::Result<Option<u32>> {
+    match text.map(|it| it.parse::<u32>()) {
+        None => Ok(None),
+        Some(Ok(it)) => Ok(Some(it)),
+        Some(Err(_)) => Err(io::Error::new(ErrorKind::InvalidInput, "usage: PORT [FRAMES]")),
+    }
+}
+
+fn main() -> io::Result<()> {
+    let mut arguments = env::args().skip(1);
+    let port = match number(arguments.next())? {
+        Some(port) if port <= 65535 => port as u16,
+        _ => return Err(io::Error::new(ErrorKind::InvalidInput, "usage: PORT [FRAMES]")),
+    };
+    let limit = number(arguments.next())?;
+    let mut window = Window::listen(port, read_code()?)?;
+
+    let mut pixels = vec![0; WIDTH as usize * HEIGHT as usize * 4];
+    let mut start = None;
+    let (mut drawn, mut seen) = (0_u32, 0_u32);
+    while limit != Some(seen) {
+        draw(drawn, &mut pixels);
+        drawn = drawn.wrapping_add(1);
+        for event in window.send_frame(&pixels, WIDTH, HEIGHT)? {
+            match event {
+                Event::Opened => start = Some(start.unwrap_or(Instant::now())),
+                Event::Shown(_) => seen = seen.wrapping_add(1),
+                _ => {}
+            }
+        }
+    }
+    let millis = start.map_or(0, |it| it.elapsed().as_millis());
+    eprintln!("pattern: shown={seen} sent={drawn} ms={millis}");
+    window.end();
+    Ok(())
+}

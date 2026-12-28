@@ -1,0 +1,164 @@
+//! The 32-byte header.
+
+pub const HELLO: u16 = 1;
+pub const FRAME: u16 = 2;
+pub const INPUT: u16 = 3;
+pub const SHOWN: u16 = 4;
+pub const BYE: u16 = 5;
+
+pub const MAX_SIDE: u16 = 4096;
+pub const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// A message's header. The magic, the version and the reserved bytes are always the same, so it leaves them out.
+#[derive(Clone, Copy, Drop)]
+pub struct Header {
+    pub kind: u16,
+    pub length: u32,
+    pub frame: u32,
+    pub width: u16,
+    pub height: u16,
+    pub hash: u64,
+}
+
+/// Why a message is refused.
+#[derive(Clone, Copy, Drop)]
+pub enum Bad {
+    Magic,
+    Version,
+    Reserved,
+    Kind,
+    Length,
+    Frame,
+    Size,
+    Hash,
+    Value,
+    Code,
+    /// It isn't this message's turn.
+    Order,
+}
+
+impl Bad {
+    /// For a log.
+    #[total]
+    pub fn name(self) -> &'static str {
+        match self {
+            Bad::Magic => "magic",
+            Bad::Version => "version",
+            Bad::Reserved => "reserved",
+            Bad::Kind => "type",
+            Bad::Length => "length",
+            Bad::Frame => "frame",
+            Bad::Size => "size",
+            Bad::Hash => "hash",
+            Bad::Value => "value",
+            Bad::Code => "code",
+            Bad::Order => "order",
+        }
+    }
+}
+
+/// The fields as they are in the bytes, with no rule checked.
+#[total]
+fn fields(b: &[u8; 32]) -> Header
+    ensures {
+        specs.Reads b.now result.kind result.length result.frame result.width result.height result.hash
+    }
+{
+    Header {
+        kind: u16::from_le_bytes([b[6], b[7]]),
+        length: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+        frame: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+        width: u16::from_le_bytes([b[16], b[17]]),
+        height: u16::from_le_bytes([b[18], b[19]]),
+        hash: u64::from_le_bytes([b[20], b[21], b[22], b[23], b[24], b[25], b[26], b[27]]),
+    }
+}
+
+/// The first rule that the fields break, if any.
+#[total]
+pub fn check(h: Header) -> Option<Bad>
+    ensures sound { result ≡ None → specs.Obeys h.kind h.length h.frame h.width h.height h.hash }
+    ensures complete { specs.Obeys h.kind h.length h.frame h.width h.height h.hash → result ≡ None }
+{
+    if h.kind < HELLO || BYE < h.kind {
+        return Some(Bad::Kind);
+    }
+    if h.kind == FRAME {
+        if h.width < 1 || MAX_SIDE < h.width || h.height < 1 || MAX_SIDE < h.height {
+            return Some(Bad::Size);
+        }
+        if h.length != h.width as u32 * h.height as u32 * 4 {
+            return Some(Bad::Length);
+        }
+        return None;
+    }
+    if h.width != 0 || h.height != 0 {
+        return Some(Bad::Size);
+    }
+    let length = if h.kind == HELLO || h.kind == INPUT { 16 } else { 0 };
+    if h.length != length {
+        return Some(Bad::Length);
+    }
+    if (h.kind == HELLO || h.kind == BYE) && h.frame != 0 {
+        return Some(Bad::Frame);
+    }
+    if h.length == 0 && h.hash != FNV_START {
+        return Some(Bad::Hash);
+    }
+    None
+}
+
+#[total]
+pub fn encode_header(h: Header) -> [u8; 32]
+    ensures { result ≡ specs.layout h.kind h.length h.frame h.width h.height h.hash }
+{
+    let [k0, k1] = h.kind.to_le_bytes();
+    let [l0, l1, l2, l3] = h.length.to_le_bytes();
+    let [f0, f1, f2, f3] = h.frame.to_le_bytes();
+    let [w0, w1] = h.width.to_le_bytes();
+    let [t0, t1] = h.height.to_le_bytes();
+    let [h0, h1, h2, h3, h4, h5, h6, h7] = h.hash.to_le_bytes();
+    [
+        66, 68, 71, 82, 1, 0, k0, k1, l0, l1, l2, l3, f0, f1, f2, f3, //
+        w0, w1, t0, t1, h0, h1, h2, h3, h4, h5, h6, h7, 0, 0, 0, 0,
+    ]
+}
+
+/// The header in 32 bytes, if they obey every rule for one.
+#[total]
+pub fn decode_header(b: &[u8; 32]) -> Result<Header, Bad>
+    ensures sound {
+        (h : types.header-Header) → result ≡ Ok h
+            → specs.Obeys h.kind h.length h.frame h.width h.height h.hash
+                × (b.now ≡ specs.layout h.kind h.length h.frame h.width h.height h.hash)
+    }
+    ensures complete {
+        (h : types.header-Header) → specs.Obeys h.kind h.length h.frame h.width h.height h.hash
+            → b.now ≡ specs.layout h.kind h.length h.frame h.width h.height h.hash
+            → result ≡ Ok h
+    }
+{
+    if b[0] != 66 || b[1] != 68 || b[2] != 71 || b[3] != 82 {
+        return Err(Bad::Magic);
+    }
+    if b[4] != 1 || b[5] != 0 {
+        return Err(Bad::Version);
+    }
+    if b[28] != 0 || b[29] != 0 || b[30] != 0 || b[31] != 0 {
+        return Err(Bad::Reserved);
+    }
+    let header = fields(b);
+    match check(header) {
+        Some(bad) => Err(bad),
+        None => Ok(header),
+    }
+}
+
+/// Whatever `encode_header` writes, `decode_header` reads back.
+#[total]
+pub fn round_trip(h: Header) -> Result<Header, Bad>
+    requires { specs.Obeys h.kind h.length h.frame h.width h.height h.hash }
+    ensures { result ≡ Ok h }
+{
+    decode_header(&encode_header(h))
+}

@@ -1,0 +1,80 @@
+//! What comes after a header.
+
+use crate::hash::fnv;
+use crate::header::{Bad, Header};
+
+pub const KEY: u16 = 1;
+pub const BUTTON: u16 = 2;
+pub const AXIS: u16 = 3;
+pub const GAMEPAD: u16 = 4;
+
+/// What the player did. `kind` is `KEY`, `BUTTON`, `AXIS` or `GAMEPAD`.
+#[derive(Clone, Copy, Drop)]
+pub struct Input {
+    pub kind: u16,
+    pub code: u16,
+    pub value: i32,
+    pub sequence: u32,
+}
+
+/// Whether these are the bytes that the header speaks of.
+#[total]
+pub fn matches(h: Header, payload: &[u8]) -> bool
+    ensures sound { result ≡ true → (length payload.now ≡ h.length) × (specs.fnv payload.now ≡ h.hash) }
+    ensures complete { length payload.now ≡ h.length → specs.fnv payload.now ≡ h.hash → result ≡ true }
+{
+    payload.len() == h.length as usize && fnv(payload) == h.hash
+}
+
+#[total]
+pub fn encode_input(it: Input) -> [u8; 16]
+    ensures { result ≡ specs.input_layout it.kind it.code it.value it.sequence }
+{
+    let [k0, k1] = it.kind.to_le_bytes();
+    let [c0, c1] = it.code.to_le_bytes();
+    let [v0, v1, v2, v3] = it.value.to_le_bytes();
+    let [s0, s1, s2, s3] = it.sequence.to_le_bytes();
+    [k0, k1, c0, c1, v0, v1, v2, v3, s0, s1, s2, s3, 0, 0, 0, 0]
+}
+
+#[total]
+pub fn decode_input(b: &[u8; 16]) -> Result<Input, Bad>
+    ensures sound {
+        (it : types.payload-Input) → result ≡ Ok it
+            → specs.InputObeys it.kind it.value
+                × (b.now ≡ specs.input_layout it.kind it.code it.value it.sequence)
+    }
+    ensures complete {
+        (it : types.payload-Input) → specs.InputObeys it.kind it.value
+            → it.code < 2 ^ 16 → pos 0 -ℤ pos (2 ^ 31) ≤ℤ it.value → it.value <ℤ pos (2 ^ 31)
+            → it.sequence < 2 ^ 32
+            → b.now ≡ specs.input_layout it.kind it.code it.value it.sequence
+            → result ≡ Ok it
+    }
+{
+    if b[12] != 0 || b[13] != 0 || b[14] != 0 || b[15] != 0 {
+        return Err(Bad::Reserved);
+    }
+    let it = Input {
+        kind: u16::from_le_bytes([b[0], b[1]]),
+        code: u16::from_le_bytes([b[2], b[3]]),
+        value: u32::from_le_bytes([b[4], b[5], b[6], b[7]]).cast_signed(),
+        sequence: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+    };
+    if it.kind < KEY || GAMEPAD < it.kind {
+        return Err(Bad::Kind);
+    }
+    if it.kind != AXIS && it.value != 0 && it.value != 1 {
+        return Err(Bad::Value);
+    }
+    Ok(it)
+}
+
+/// Whatever `encode_input` writes, `decode_input` reads back.
+#[total]
+pub fn input_round_trip(it: Input) -> Result<Input, Bad>
+    requires { specs.InputObeys it.kind it.value }
+    ensures { result ≡ Ok it }
+{
+    decode_input(&encode_input(it))
+}

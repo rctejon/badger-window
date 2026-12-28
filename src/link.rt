@@ -1,0 +1,234 @@
+//! One connection's state: which bytes have come, and which message may come next.
+
+use crate::hash::fnv;
+use crate::header::*;
+use crate::payload::*;
+
+/// What one more byte from the window means.
+#[derive(Clone, Copy, Drop)]
+pub enum Step {
+    /// The message isn't whole yet.
+    More,
+    Hello,
+    /// It happened while this frame was on screen.
+    Input(Input, u32),
+    Shown(u32),
+    Bye,
+    /// Close the connection.
+    Refused(Bad),
+}
+
+/// The game's end of the connection. It outlives a client, so that the next one gets the next frame number.
+#[derive(Drop)]
+pub struct Link {
+    code: [u8; 16],
+    head: [u8; 32],
+    body: [u8; 16],
+    /// How many bytes of the message are in `head` and then `body`.
+    have: usize,
+    /// It is `head`'s once that is full.
+    header: Header,
+    greeted: bool,
+    /// Whether `frame` is on its way to the window, which hasn't said that it is shown.
+    waiting: bool,
+    frame: u32,
+    next_frame: u32,
+    next_input: u32,
+    ghost fits: { (have < 32) ⊎ ((have < 32 + header.length) × (header.length ≤ 16)) },
+}
+
+/// The message that ends a connection.
+#[total]
+pub fn bye() -> [u8; 32]
+    ensures { (result ≡ specs.layout 5 0 0 0 0 specs.fnv_start) × specs.Obeys 5 0 0 0 0 specs.fnv_start }
+{
+    encode_header(Header { kind: BYE, length: 0, frame: 0, width: 0, height: 0, hash: FNV_START })
+}
+
+const EMPTY: Header = Header { kind: 0, length: 0, frame: 0, width: 0, height: 0, hash: 0 };
+
+impl Link {
+    #[total]
+    pub fn new(code: [u8; 16]) -> Link
+        ensures { (result.code ≡ code) × (result.greeted ≡ false) × (result.next_frame ≡ 0) }
+    {
+        Link {
+            code,
+            head: [0; 32],
+            body: [0; 16],
+            have: 0,
+            header: EMPTY,
+            greeted: false,
+            waiting: false,
+            frame: 0,
+            next_frame: 0,
+            next_input: 0,
+        }
+    }
+
+    /// Forgets the client, but not the code or the number of the next frame.
+    #[total]
+    pub fn restart(&mut self)
+        ensures {
+            (self.new.code ≡ self.old.code) × (self.new.next_frame ≡ self.old.next_frame)
+            × (self.new.greeted ≡ false) × (self.new.waiting ≡ false) × (self.new.next_input ≡ 0)
+            × (self.new.have ≡ 0)
+        }
+    {
+        self.have = 0;
+        self.greeted = false;
+        self.waiting = false;
+        self.next_input = 0;
+    }
+
+    #[total]
+    pub fn is_greeted(&self) -> bool
+        ensures { result ≡ self.now.greeted }
+    {
+        self.greeted
+    }
+
+    /// Whether a frame was sent and not shown yet.
+    #[total]
+    pub fn is_waiting(&self) -> bool
+        ensures { result ≡ self.now.waiting }
+    {
+        self.waiting
+    }
+
+    /// Whether part of a message has come.
+    #[total]
+    pub fn is_partial(&self) -> bool
+        ensures { result ≡ ltb 0 self.now.have }
+    {
+        0 < self.have
+    }
+
+    /// Why a message with this header can't come now, if it can't.
+    #[total]
+    fn admit(&self, h: Header) -> Option<Bad>
+        ensures no_frame { result ≡ None → h.kind ≢ 2 }
+        ensures first { result ≡ None → self.now.greeted ≡ false → h.kind ≡ 1 }
+        ensures later { result ≡ None → self.now.greeted ≡ true → h.kind ≢ 1 }
+        ensures shown {
+            result ≡ None → h.kind ≡ 4 → (self.now.waiting ≡ true) × (h.frame ≡ self.now.frame)
+        }
+    {
+        if h.kind == FRAME || (h.kind == HELLO) == self.greeted {
+            return Some(Bad::Order);
+        }
+        if h.kind == SHOWN && (!self.waiting || h.frame != self.frame) {
+            return Some(Bad::Order);
+        }
+        None
+    }
+
+    /// Takes the next byte that the window sent.
+    #[total]
+    pub fn push(&mut self, byte: u8) -> Step
+        ensures keeps { (self.new.code ≡ self.old.code) × (self.new.next_frame ≡ self.old.next_frame) }
+        ensures first {
+            self.old.greeted ≡ false → (result ≡ types.link-Step.Hello) ⊎ (self.new.greeted ≡ false)
+        }
+        ensures hello {
+            result ≡ types.link-Step.Hello → (self.old.greeted ≡ false) × (self.new.body ≡ self.new.code)
+        }
+        ensures input {
+            (it : _) → (frame : _) → result ≡ types.link-Step.Input it frame
+                → (self.old.greeted ≡ true) × (it.sequence ≡ self.old.next_input)
+                    × specs.InputObeys it.kind it.value
+        }
+        ensures shown {
+            (frame : _) → result ≡ types.link-Step.Shown frame
+                → (self.old.waiting ≡ true) × (frame ≡ self.old.frame) × (self.new.waiting ≡ false)
+        }
+    {
+        if self.have < 32 {
+            self.head[self.have] = byte;
+            self.have += 1;
+            if self.have < 32 {
+                return Step::More;
+            }
+            self.have = 0;
+            let header = match decode_header(&self.head) {
+                Ok(header) => header,
+                Err(bad) => return Step::Refused(bad),
+            };
+            // Only a FRAME can be longer than `body`, and `admit` refuses it.
+            if let Some(bad) = self.admit(header) {
+                return Step::Refused(bad);
+            }
+            self.header = header;
+            if header.length == 0 {
+                if header.kind == SHOWN {
+                    self.waiting = false;
+                    return Step::Shown(header.frame);
+                }
+                return Step::Bye;
+            }
+            self.have = 32;
+            return Step::More;
+        }
+        self.body[self.have - 32] = byte;
+        self.have += 1;
+        if self.have < 32 + self.header.length as usize {
+            return Step::More;
+        }
+        self.have = 0;
+        if !matches(self.header, &self.body) {
+            return Step::Refused(Bad::Hash);
+        }
+        if !self.greeted {
+            if self.body != self.code {
+                return Step::Refused(Bad::Code);
+            }
+            self.greeted = true;
+            return Step::Hello;
+        }
+        match decode_input(&self.body) {
+            Err(bad) => Step::Refused(bad),
+            Ok(input) => {
+                if input.sequence != self.next_input {
+                    return Step::Refused(Bad::Order);
+                }
+                self.next_input = self.next_input.wrapping_add(1);
+                Step::Input(input, self.header.frame)
+            }
+        }
+    }
+
+    /// The header of the next frame, if the window waits for one and the picture has that size.
+    #[total]
+    pub fn send(&mut self, pixels: &[u8], width: u16, height: u16) -> Option<[u8; 32]>
+        ensures header {
+            (b : _) → result ≡ Some b
+                → (b ≡ specs.layout 2 (length pixels.now) self.old.next_frame width height (specs.fnv pixels.now))
+                    × specs.Obeys 2 (length pixels.now) self.old.next_frame width height (specs.fnv pixels.now)
+        }
+        ensures one_in_flight {
+            (b : _) → result ≡ Some b → (self.old.greeted ≡ true) × (self.old.waiting ≡ false)
+                × (self.new.waiting ≡ true) × (self.new.frame ≡ self.old.next_frame)
+                × (self.new.next_frame ≡ (self.old.next_frame + 1) % 2 ^ 32)
+        }
+        ensures nothing { result ≡ None → self.new ≡ self.old }
+    {
+        if !self.greeted || self.waiting || pixels.len() > 4096 * 4096 * 4 {
+            return None;
+        }
+        let header = Header {
+            kind: FRAME,
+            length: pixels.len() as u32,
+            frame: self.next_frame,
+            width,
+            height,
+            hash: fnv(pixels),
+        };
+        if let Some(_) = check(header) {
+            return None;
+        }
+        self.frame = self.next_frame;
+        self.next_frame = self.next_frame.wrapping_add(1);
+        self.waiting = true;
+        Some(encode_header(header))
+    }
+}

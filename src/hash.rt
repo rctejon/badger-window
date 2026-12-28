@@ -1,0 +1,14 @@
+//! FNV-1a, 64 bits.
+
+use crate::header::FNV_START;
+
+#[total]
+pub fn fnv(bytes: &[u8]) -> u64
+    ensures { result ≡ specs.fnv bytes.now }
+{
+    let mut hash = FNV_START;
+    for byte in bytes {
+        hash = (hash ^ *byte as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}

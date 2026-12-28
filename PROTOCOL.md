@@ -25,7 +25,8 @@ One client at a time. All numbers are little-endian. Every message is a 32-byte 
 
 INPUT payload: `kind` u16 (1 key, 2 gamepad button, 3 gamepad axis, 4 gamepad connected or removed), `code` u16 (SDL scancode, button or axis number),
 `value` i32 (1 pressed, 0 released, or the axis value), `sequence` u32 (from 0, +1 per INPUT on this connection), `reserved` u32 = 0.
-Key repeats are not sent.
+For kinds 1, 2 and 4, `value` is 0 or 1; anything else is an error. Key repeats are not sent.
+The game does not check an INPUT's frame number against the frames it sent.
 
 ## Order
 
